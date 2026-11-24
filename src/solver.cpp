@@ -6,6 +6,10 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <fstream>
+#include <limits>
+#include <stdexcept>
+#include <cstdint>
 
 Solver::Solver(const Params& p, const Grid& grid, const Decomp& decomp)
     : p_(p),
@@ -220,40 +224,141 @@ void Solver::rk4_step(State& y, double dt) {
 }
 
 void Solver::run(State& state) {
-    const int nsteps = static_cast<int>(std::ceil(p_.t_final / p_.dt));
+    std::int64_t step = 0;
+    std::int64_t diag_count = 0;
     double t = 0.0;
     double last_diag_t = 0.0;
 
-    exchange_state_ghosts(state, decomp_);
-    diagnostics_.write(0, t, state, 0.0);
-    energy_balance_.write(0, t, state);
-    diagnostics_.write_fields(0, t, state);
+    if (!p_.restart_from.empty()) {
+        // All ranks participate in MPI-IO. Physical cells overwrite the
+        // initial state; ghosts are regenerated after loading.
+        const CheckpointInfo ci = read_checkpoint(p_.restart_from, p_, decomp_, state);
+        step = ci.step;
+        diag_count = ci.diag_count;
+        t = ci.time;
+        last_diag_t = ci.last_diag_time;
+        if (p_.energy_balance) {
+            EnergyRateLocal cumulative{};
+            // The energy ledger uses an MPI_SUM reduction of local integrals.
+            // To support a changed MPI rank count, restore the *global* rates
+            // on rank 0 only and zero them on all remaining ranks.
+            if (decomp_.rank == 0) {
+                cumulative.inner_flux_out = ci.cumulative[0];
+                cumulative.outer_flux_out = ci.cumulative[1];
+                cumulative.inner_flux_positive = ci.cumulative[2];
+                cumulative.outer_flux_positive = ci.cumulative[3];
+                cumulative.sponge_loss = ci.cumulative[4];
+                cumulative.bulk_power = ci.cumulative[5];
+            }
+            energy_balance_.restore_checkpoint_ledger(cumulative, ci.initial_control_energy);
+        }
+        if (decomp_.rank == 0 && p_.verbose)
+            std::cout << "Restarted at step=" << step << " t=" << t
+                      << " from " << p_.restart_from << std::endl;
+    }
 
-    int diag_count = 0;
-    for (int step = 1; step <= nsteps; ++step) {
+    // A fresh output directory per segment prevents overwriting older CSVs.
+    exchange_state_ghosts(state, decomp_);
+    diagnostics_.write(static_cast<int>(step), t, state, 0.0);
+    energy_balance_.write(static_cast<int>(step), t, state);
+    diagnostics_.write_fields(static_cast<int>(step), t, state);
+
+    const std::string checkpoint_path = p_.checkpoint_file.empty() ?
+        p_.outdir + "/checkpoint_latest.bin" : p_.checkpoint_file;
+
+    const auto save_checkpoint = [&]() {
+        CheckpointInfo ci{};
+        ci.step = step;
+        ci.diag_count = diag_count;
+        ci.time = t;
+        ci.last_diag_time = last_diag_t;
+        ci.has_energy_ledger = p_.energy_balance;
+        if (p_.energy_balance) {
+            const auto r = energy_balance_.checkpoint_local_cumulative();
+            const double local[6] = {r.inner_flux_out, r.outer_flux_out,
+                r.inner_flux_positive, r.outer_flux_positive,
+                r.sponge_loss, r.bulk_power};
+            MPI_Allreduce(local, ci.cumulative, 6, MPI_DOUBLE, MPI_SUM, decomp_.comm);
+            ci.initial_control_energy = energy_balance_.checkpoint_initial_energy();
+            // The initial energy should be the same on all ranks, but broadcast
+            // makes the checkpoint header deterministic.
+            MPI_Bcast(&ci.initial_control_energy, 1, MPI_DOUBLE, 0, decomp_.comm);
+        }
+        write_checkpoint(checkpoint_path, p_, decomp_, state, ci);
+        if (decomp_.rank == 0 && p_.verbose)
+            std::cout << "Committed checkpoint: " << checkpoint_path
+                      << " step=" << step << " time=" << t << std::endl;
+    };
+
+    const double tol = 64.0 * std::numeric_limits<double>::epsilon() *
+                       std::max(1.0, std::abs(p_.t_final));
+    bool last_step_saved = false;
+    while (t < p_.t_final - tol) {
         const double dt = std::min(p_.dt, p_.t_final - t);
         if (dt <= 0.0) break;
-
         rk4_step(state, dt);
         t += dt;
-        const bool need_output =
-            (step % p_.output_every == 0) || (step == nsteps);
+        ++step;
+        last_step_saved = false;
+
+        const bool final_step = t >= p_.t_final - tol;
+        // Slurm writes stop.request in the current segment directory. Rank 0
+        // polls every 25 *completed* steps, then broadcasts the decision.
+        int stop_requested = 0;
+        if (step % 25 == 0 || final_step) {
+            if (decomp_.rank == 0) {
+                std::ifstream f(p_.outdir + "/stop.request");
+                stop_requested = f.good() ? 1 : 0;
+            }
+        }
+        MPI_Bcast(&stop_requested, 1, MPI_INT, 0, decomp_.comm);
+
+        const bool need_output = (step % p_.output_every == 0) ||
+                                  final_step || stop_requested;
         if (need_output) {
             exchange_state_ghosts(state, decomp_);
             const double diag_dt = t - last_diag_t;
-            diagnostics_.write(step, t, state, diag_dt);
-            energy_balance_.write(step, t, state);
+            diagnostics_.write(static_cast<int>(step), t, state, diag_dt);
+            energy_balance_.write(static_cast<int>(step), t, state);
             last_diag_t = t;
             ++diag_count;
+            if (decomp_.rank == 0 && p_.verbose)
+                std::cout << "step " << step << " t=" << t << std::endl;
+            if (p_.field_every > 0 && diag_count % p_.field_every == 0)
+                diagnostics_.write_fields(static_cast<int>(step), t, state);
+        }
 
-            if (decomp_.rank == 0 && p_.verbose) {
-                std::cout << "step " << step << "/" << nsteps
-                          << " t=" << t << std::endl;
+        const bool periodic = p_.checkpoint_every > 0 &&
+                              step % p_.checkpoint_every == 0;
+        const bool at_end = final_step && (p_.checkpoint_at_end ||
+                                         p_.checkpoint_every > 0);
+        if (periodic || at_end || stop_requested) {
+            save_checkpoint();
+            last_step_saved = true;
+        }
+
+        if (stop_requested && !final_step) {
+            // Only rank 0 writes the completion marker, AFTER the MPI-IO
+            // checkpoint is committed. The batch script checks this marker.
+            if (decomp_.rank == 0) {
+                std::ofstream marker(p_.outdir + "/walltime_stop.completed");
+                marker << step << " " << t << "\n";
+                marker.flush();
+                if (!marker)
+                    throw std::runtime_error("failed to write walltime_stop.completed");
             }
-            if (p_.field_every > 0 &&
-                diag_count % p_.field_every == 0) {
-                diagnostics_.write_fields(step, t, state);
-            }
+            break;
+        }
+    }
+
+    if (t >= p_.t_final - tol) {
+        if (p_.checkpoint_at_end && !last_step_saved) save_checkpoint();
+        if (decomp_.rank == 0) {
+            std::ofstream marker(p_.outdir + "/simulation.completed");
+            marker << step << " " << t << "\n";
+            marker.flush();
+            if (!marker)
+                throw std::runtime_error("failed to write simulation.completed");
         }
     }
 }

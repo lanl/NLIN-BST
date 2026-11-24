@@ -52,6 +52,22 @@ public:
     // losses/fluxes, and corrected energy ledger.
     void write(int step, double time, const State& state);
 
+    EnergyRateLocal checkpoint_local_cumulative() const {
+       return cumulative_local_;
+    }
+
+    double checkpoint_initial_energy() const {
+       return initial_control_energy_;
+    } 
+
+    void restore_checkpoint_ledger(
+       const EnergyRateLocal& cumulative,
+       double initial_energy) {
+       cumulative_local_ = cumulative;
+       initial_control_energy_ = initial_energy;
+       have_initial_energy_ = true;
+     }
+
     int inner_probe_i() const { return inner_probe_i_; }
     int outer_probe_i() const { return outer_probe_i_; }
 

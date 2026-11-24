@@ -169,6 +169,11 @@ void finalize_and_validate(Params& p) {
     if (!finite(p.t_final) || p.t_final < 0.0) {
         throw std::runtime_error("t_final must be nonnegative and finite");
     }
+    if (p.checkpoint_every < 0)
+        throw std::runtime_error("checkpoint-every must be nonnegative");
+    if (!p.restart_from.empty() && !p.checkpoint_file.empty() &&
+        p.restart_from == p.checkpoint_file)
+        throw std::runtime_error("checkpoint input and output cannot be the same file");
     if (p.output_every <= 0) {
         throw std::runtime_error("output_every must be positive");
     }
@@ -355,6 +360,11 @@ Core examples:
 Geometry/grid/time:
   --rh R --Lz L --x-min X --x-max X --nx N --nth N --nz N
   --dt DT --t-final T --output-every N
+  --checkpoint-every N       checkpoint every N completed RK steps (0 disables)
+  --checkpoint-at-end        checkpoint on reaching t-final
+  --checkpoint-file PATH     output checkpoint (default: outdir/checkpoint_latest.bin)
+  --restart-from PATH        restore checkpoint and continue to --t-final
+  A Slurm job can create outdir/stop.request to trigger a safe checkpoint.
 
 Model:
   --mu MU --lambda LAM --alpha2 A
@@ -418,6 +428,10 @@ Params parse_args(int argc, char** argv, MPI_Comm comm) {
         else if (a == "--dt") p.dt = get_double(i, argc, argv);
         else if (a == "--t-final") p.t_final = get_double(i, argc, argv);
         else if (a == "--output-every") p.output_every = get_int(i, argc, argv);
+        else if (a == "--checkpoint-every") p.checkpoint_every = get_int(i, argc, argv);
+        else if (a == "--checkpoint-at-end") p.checkpoint_at_end = true;
+        else if (a == "--checkpoint-file") p.checkpoint_file = get_arg(i, argc, argv);
+        else if (a == "--restart-from") p.restart_from = get_arg(i, argc, argv);
         else if (a == "--field-every") p.field_every = get_int(i, argc, argv);
         else if (a == "--mu") p.mu = get_double(i, argc, argv);
         else if (a == "--lambda" || a == "--lam") p.lambda = get_double(i, argc, argv);
@@ -502,6 +516,10 @@ std::string params_to_string(const Params& p) {
     ss << "dt = " << p.dt << "\n";
     ss << "t_final = " << p.t_final << "\n";
     ss << "output_every = " << p.output_every << "\n";
+    ss << "checkpoint_every = " << p.checkpoint_every << "\n";
+    ss << "checkpoint_at_end = " << p.checkpoint_at_end << "\n";
+    ss << "checkpoint_file = " << p.checkpoint_file << "\n";
+    ss << "restart_from = " << p.restart_from << "\n";
     ss << "field_every = " << p.field_every << "\n";
     ss << "mu = " << p.mu << "\n";
     ss << "lambda = " << p.lambda << "\n";

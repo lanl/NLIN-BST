@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.hpp"
+#include "checkpoint.hpp"
 #include "decomp.hpp"
 #include "diagnostics.hpp"
 #include "energy_balance.hpp"

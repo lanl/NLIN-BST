@@ -67,6 +67,12 @@ struct Params {
     int nz = 64;
     int nghost = 3;
 
+    // MPI checkpoint/restart, independent of diagnostics cadence.
+    int checkpoint_every = 0;          // 0: disabled, otherwise global RK4 steps
+    bool checkpoint_at_end = false;
+    std::string checkpoint_file;        // default outdir/checkpoint_latest.bin
+    std::string restart_from;           // empty: start from initial data
+
     // Time integration.
     double dt = 0.005;
     double t_final = 50.0;
