@@ -1,6 +1,7 @@
 #include "solver.hpp"
 #include "nonlinearity.hpp"
 #include "operators.hpp"
+#include "radial_sommerfeld.hpp"
 #include "sponge.hpp"
 #include "utils.hpp"
 #include <algorithm>
@@ -120,7 +121,12 @@ void Solver::rhs(State& y, State& dy) {
                 const double phi = y.Q(ii, j, k);
                 const double P = y.P(ii, j, k);
 
-                const double Lx = radial_lx_4(y.Q, ii, j, k, cm2, cm1, c0, cp1, cp2);
+                // The physical endpoint uses a characteristic equation below.
+                // At its adjacent cell, the centered stencil would sample
+                // the old copied ghost cells; use an FD4 one-sided closure.
+                const double Lx = radial_boundary_lx_4(
+                    y.Q, ii, j, k, gi, p_.nx, grid_.inv_dx,
+                    grid_.inv_dx2, 2.0*f/r, cm2, cm1, c0, cp1, cp2);
                 const double Ltheta = f_over_r2 * theta_laplacian_axisym(y.Q, ii, j, k, grid_);
                 const double Lz = f * dz2_4(y.Q, ii, j, k, grid_.inv_dz2);
 
@@ -134,8 +140,8 @@ void Solver::rhs(State& y, State& dy) {
                 const bool need_phix_here =
                     need_phix_source_ || (p_.energy_balance && on_flux_probe);
                 if (need_phix_here) {
-                    phix_for_balance =
-                        dx1_4(y.Q, ii, j, k, grid_.inv_dx);
+                    phix_for_balance = radial_boundary_d1_4(
+                        y.Q, ii, j, k, gi, p_.nx, grid_.inv_dx);
                     dp.phix = phix_for_balance;
                 }
                 if (need_theta_z_source_) {
@@ -152,14 +158,33 @@ void Solver::rhs(State& y, State& dy) {
                 double rhs_Q = P;
                 double rhs_P = Lx + Ltheta + Lz - f * N - sig * P;
                 if (p_.ko_eps > 0.0) {
-                    const double koQ = ko6_x(y.Q, ii, j, k, grid_.inv_dx)
+                    const double koQ =
+                        ((gi >= 3 && gi < p_.nx-3) ?
+                           ko6_x(y.Q, ii, j, k, grid_.inv_dx) : 0.0)
                                      + ko6_z(y.Q, ii, j, k, grid_.inv_dz)
                                      + ko6_theta(y.Q, ii, j, k, grid_.inv_dtheta);
-                    const double koP = ko6_x(y.P, ii, j, k, grid_.inv_dx)
+                    const double koP =
+                        ((gi >= 3 && gi < p_.nx-3) ?
+                           ko6_x(y.P, ii, j, k, grid_.inv_dx) : 0.0)
                                      + ko6_z(y.P, ii, j, k, grid_.inv_dz)
                                      + ko6_theta(y.P, ii, j, k, grid_.inv_dtheta);
                     rhs_Q += p_.ko_eps * koQ;
                     rhs_P += p_.ko_eps * koP;
+                }
+                // Sommerfeld radiation condition for chi=r*Phi.
+                // Horizon side: (d_t-d_x)chi=0; outer: (d_t+d_x)chi=0.
+                // Differentiating in time yields d_t P = +/- (P_x+f/r P).
+                // The initial packet vanishes near the boundaries, so the
+                // boundary constraint starts satisfied for the standard IDs.
+                // Enforced at every RK4 stage; no special action in run().
+                if (gi == 0 || gi == p_.nx-1) {
+                    const double Px = radial_boundary_d1_4(
+                        y.P, ii, j, k, gi, p_.nx, grid_.inv_dx);
+                    const double sign = (gi == 0) ? 1.0 : -1.0;
+                    rhs_P = sign*(Px + (f/r)*P);
+                    // The characteristic BC replaces bulk PDE/sponge/KO
+                    // only on the physical boundary plane.
+                    rhs_Q = P;
                 }
                 dy.Q(ii, j, k) = rhs_Q;
                 dy.P(ii, j, k) = rhs_P;
