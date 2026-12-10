@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 #SBATCH --job-name=nlin-bst
 #SBATCH --nodes=1
-#SBATCH --ntasks=16
+#SBATCH --ntasks=64
 #SBATCH --time=04:00:00
 #SBATCH --qos=long
 #SBATCH --signal=B:USR1@900
 #SBATCH --output=slurm-%j.out
 #SBATCH --error=slurm-%j.err
 # Add site-specific --account, --partition, --qos, etc.
+module load gcc/13.2.0
+module load openmpi/4.1.6-gcc_13.2.0
 set -Eeuo pipefail
 : "${CONFIG_FILE:?Submit with scripts/submit_chain.sh}"
+: "${CHAIN_SCRIPT:?CHAIN_SCRIPT must point to the saved run_chain.slurm}"
 # shellcheck disable=SC1090
 source "$CONFIG_FILE"
 : "${SEGMENT:=0}"
@@ -50,13 +53,21 @@ done
 set -e
 if (( rc != 0 )); then echo "MPI failed ($rc); no automatic resubmission" >&2; exit "$rc"; fi
 [[ -s "$checkpoint" ]] || { echo 'No committed checkpoint: refusing resubmission' >&2; exit 3; }
+# Rebuild combined output through the segment that just finished.
+if ! python3 "$PROJECT_DIR/tools/jobs/combine_segments.py" "$RUN_ROOT" --through "$SEGMENT"; then
+  echo "WARNING: Could not update combined output; see the error above." >&2
+fi
 if [[ -f "$stop_completed" ]]; then
-  (( SEGMENT + 1 < MAX_SEGMENTS )) || { echo 'MAX_SEGMENTS reached' >&2; exit 4; }
   next=$((SEGMENT + 1))
   echo "Checkpoint safely committed; queueing continuation segment $next"
+
+  export SEGMENT="$next"
+
   sbatch --dependency="afterok:${SLURM_JOB_ID}" \
-    --export="ALL,SEGMENT=$next" \
-    "$PROJECT_DIR/scripts/run_chain.slurm"
+    --export=ALL \
+    --output="$RUN_ROOT/slurm-%j.out" \
+    --error="$RUN_ROOT/slurm-%j.err" \
+    "$CHAIN_SCRIPT"
 else
   echo 'Target time reached; no successor submitted.'
 fi
