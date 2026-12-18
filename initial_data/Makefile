@@ -1,7 +1,7 @@
 CXX ?= mpicxx
 CXXFLAGS ?= -O3 -std=c++17 -Wall -Wextra -pedantic
-TARGET = black_string_id_mpi
-SRC = black_string_id_mpi.cpp
+TARGET = black_string_id
+SRC = black_string_id.cpp
 
 all:
 	$(CXX) $(CXXFLAGS) -o $(TARGET) $(SRC)
