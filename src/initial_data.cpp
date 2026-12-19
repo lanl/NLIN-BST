@@ -64,7 +64,7 @@ double mode_cos(const Params& p, int n, double z) {
     return std::cos(kappa_n(p.Lz, n) * z);
 }
 
-// When global energy normalization is disabled, retain the repository's legacy
+// When global energy normalization is disabled, retain the old legacy
 // convention in which --amp multiplies the field directly.  When normalization
 // is enabled, first construct an amp=1 reference shape, normalize that shape,
 // and apply --amp only afterward in normalize_and_scale_initial_state().

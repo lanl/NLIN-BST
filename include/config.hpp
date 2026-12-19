@@ -67,6 +67,13 @@ struct Params {
     int nz = 64;
     int nghost = 3;
 
+    // Radial boundary condition
+    std::string radial_bc_name = "sbp_sommerfeld";
+
+    // Numerical runaway detection
+    // Set to 0 to disable amplitude-based termination.
+    double abort_max_abs = 1.0e6;
+
     // MPI checkpoint/restart, independent of diagnostics cadence.
     int checkpoint_every = 0;          // 0: disabled, otherwise global RK4 steps
     bool checkpoint_at_end = false;

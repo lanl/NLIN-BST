@@ -145,6 +145,10 @@ void finalize_and_validate(Params& p) {
     }
 
     auto finite = [](double x) { return std::isfinite(x); };
+    if (p.radial_bc_name != "sbp_sommerfeld" && p.radial_bc_name != "legacy" && p.radial_bc_name != "sommerfeld4")
+        throw std::runtime_error("--radial-bc must be sbp_sommerfeld, sommerfeld4 or legacy");
+    if (!finite(p.abort_max_abs) || p.abort_max_abs < 0)
+        throw std::runtime_error("--abort-max-abs must be finite and nonnegative");
 
     if (p.nx < 16 || p.nth < 8 || p.nz < 8) {
         throw std::runtime_error("grid too small: require nx>=16, nth>=8, nz>=8");
@@ -403,6 +407,7 @@ Other:
   --sponge-inner-width W --sponge-outer-width W
   --sponge-inner-strength S --sponge-outer-strength S
   --ko-eps E --outdir DIR --quiet --help
+  --radial-bc sbp_sommerfeld|legacy --abort-max-abs A
 )USAGE";
 }
 
@@ -461,6 +466,8 @@ Params parse_args(int argc, char** argv, MPI_Comm comm) {
         else if (a == "--sponge-inner-strength") p.sponge_inner_strength = get_double(i, argc, argv);
         else if (a == "--sponge-outer-strength") p.sponge_outer_strength = get_double(i, argc, argv);
         else if (a == "--ko-eps") p.ko_eps = get_double(i, argc, argv);
+        else if (a == "--radial-bc") p.radial_bc_name = get_arg(i, argc, argv);
+        else if (a == "--abort-max-abs") p.abort_max_abs = get_double(i, argc, argv);
         else if (a == "--lmax") p.lmax = get_int(i, argc, argv);
         else if (a == "--nmax") p.nmax = get_int(i, argc, argv);
         else if (a == "--sobolev-s") p.sobolev_s = get_int(i, argc, argv);
@@ -548,6 +555,8 @@ std::string params_to_string(const Params& p) {
     ss << "sponge_inner_strength = " << p.sponge_inner_strength << "\n";
     ss << "sponge_outer_strength = " << p.sponge_outer_strength << "\n";
     ss << "ko_eps = " << p.ko_eps << "\n";
+    ss << "radial_bc = " << p.radial_bc_name << "\n";
+    ss << "abort_max_abs = " << p.abort_max_abs << "\n";
     ss << "lmax = " << p.lmax << "\n";
     ss << "nmax = " << p.nmax << "\n";
     ss << "sobolev_s = " << p.sobolev_s << "\n";

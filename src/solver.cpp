@@ -1,7 +1,7 @@
 #include "solver.hpp"
 #include "nonlinearity.hpp"
 #include "operators.hpp"
-#include "radial_sommerfeld.hpp"
+#include "boundary.hpp"
 #include "sponge.hpp"
 #include "utils.hpp"
 #include <algorithm>
@@ -23,6 +23,8 @@ Solver::Solver(const Params& p, const Grid& grid, const Decomp& decomp)
       k3_(decomp.local_nx, p.nth, p.nz, p.nghost),
       k4_(decomp.local_nx, p.nth, p.nz, p.nghost),
       tmp_(decomp.local_nx, p.nth, p.nz, p.nghost) {
+    if (p_.radial_bc_name == "sommerfeld4" && decomp_.local_nx < 6)
+        throw std::runtime_error("sommerfeld4 requires at least six radial cells per MPI rank; reduce MPI ranks");
     need_cubic_ = (p_.mu != 0.0);
     need_derivative_source_ = (p_.lambda != 0.0 && p_.q_kind != QKind::None);
     need_phix_source_ = need_derivative_source_ &&
@@ -121,12 +123,9 @@ void Solver::rhs(State& y, State& dy) {
                 const double phi = y.Q(ii, j, k);
                 const double P = y.P(ii, j, k);
 
-                // The physical endpoint uses a characteristic equation below.
-                // At its adjacent cell, the centered stencil would sample
-                // the old copied ghost cells; use an FD4 one-sided closure.
-                const double Lx = radial_boundary_lx_4(
-                    y.Q, ii, j, k, gi, p_.nx, grid_.inv_dx,
-                    grid_.inv_dx2, 2.0*f/r, cm2, cm1, c0, cp1, cp2);
+                const auto radial = boundary::radial_rhs(p_,grid_,y,ii,gi,j,k,
+                    cm2,cm1,c0,cp1,cp2);
+                const double Lx = radial.Lx;
                 const double Ltheta = f_over_r2 * theta_laplacian_axisym(y.Q, ii, j, k, grid_);
                 const double Lz = f * dz2_4(y.Q, ii, j, k, grid_.inv_dz2);
 
@@ -140,8 +139,8 @@ void Solver::rhs(State& y, State& dy) {
                 const bool need_phix_here =
                     need_phix_source_ || (p_.energy_balance && on_flux_probe);
                 if (need_phix_here) {
-                    phix_for_balance = radial_boundary_d1_4(
-                        y.Q, ii, j, k, gi, p_.nx, grid_.inv_dx);
+                    phix_for_balance =
+                        dx1_4(y.Q, ii, j, k, grid_.inv_dx);
                     dp.phix = phix_for_balance;
                 }
                 if (need_theta_z_source_) {
@@ -156,35 +155,19 @@ void Solver::rhs(State& y, State& dy) {
                 }
 
                 double rhs_Q = P;
-                double rhs_P = Lx + Ltheta + Lz - f * N - sig * P;
+                double rhs_P = radial.override_P ? radial.boundary_P_t
+                    : (Lx + Ltheta + Lz - f * N - sig * P);
                 if (p_.ko_eps > 0.0) {
-                    const double koQ =
-                        ((gi >= 3 && gi < p_.nx-3) ?
-                           ko6_x(y.Q, ii, j, k, grid_.inv_dx) : 0.0)
+                    const double koQ = ((gi >= 3 && gi < p_.nx-3)
+                                         ? ko6_x(y.Q, ii, j, k, grid_.inv_dx) : 0.0)
                                      + ko6_z(y.Q, ii, j, k, grid_.inv_dz)
                                      + ko6_theta(y.Q, ii, j, k, grid_.inv_dtheta);
-                    const double koP =
-                        ((gi >= 3 && gi < p_.nx-3) ?
-                           ko6_x(y.P, ii, j, k, grid_.inv_dx) : 0.0)
+                    const double koP = ((gi >= 3 && gi < p_.nx-3)
+                                         ? ko6_x(y.P, ii, j, k, grid_.inv_dx) : 0.0)
                                      + ko6_z(y.P, ii, j, k, grid_.inv_dz)
                                      + ko6_theta(y.P, ii, j, k, grid_.inv_dtheta);
                     rhs_Q += p_.ko_eps * koQ;
                     rhs_P += p_.ko_eps * koP;
-                }
-                // Sommerfeld radiation condition for chi=r*Phi.
-                // Horizon side: (d_t-d_x)chi=0; outer: (d_t+d_x)chi=0.
-                // Differentiating in time yields d_t P = +/- (P_x+f/r P).
-                // The initial packet vanishes near the boundaries, so the
-                // boundary constraint starts satisfied for the standard IDs.
-                // Enforced at every RK4 stage; no special action in run().
-                if (gi == 0 || gi == p_.nx-1) {
-                    const double Px = radial_boundary_d1_4(
-                        y.P, ii, j, k, gi, p_.nx, grid_.inv_dx);
-                    const double sign = (gi == 0) ? 1.0 : -1.0;
-                    rhs_P = sign*(Px + (f/r)*P);
-                    // The characteristic BC replaces bulk PDE/sponge/KO
-                    // only on the physical boundary plane.
-                    rhs_Q = P;
                 }
                 dy.Q(ii, j, k) = rhs_Q;
                 dy.P(ii, j, k) = rhs_P;
@@ -340,6 +323,49 @@ void Solver::run(State& state) {
 
         const bool need_output = (step % p_.output_every == 0) ||
                                   final_step || stop_requested;
+        if (p_.abort_max_abs > 0.0 && (need_output || step % 25 == 0)) {
+            double local_max = 0.0;
+            int local_bad = 0;
+            int local_location[3] = {-1,-1,-1};
+            const int ng = state.Q.ng;
+            for (int il = 0; il < decomp_.local_nx; ++il)
+              for (int j = 0; j < p_.nth; ++j)
+                for (int k = 0; k < p_.nz; ++k) {
+                    const double q = state.Q(il + ng, j, k);
+                    const double v = state.P(il + ng, j, k);
+                    if (!std::isfinite(q) || !std::isfinite(v)) {
+                        local_bad = 1;
+                        local_location[0] = decomp_.i_start + il;
+                        local_location[1] = j;
+                        local_location[2] = k;
+                    } else if (std::max(std::abs(q), std::abs(v)) > local_max) {
+                        local_max = std::max(std::abs(q), std::abs(v));
+                        local_location[0] = decomp_.i_start + il;
+                        local_location[1] = j;
+                        local_location[2] = k;
+                    }
+                }
+            struct { double value; int rank; } mine{local_max, decomp_.rank}, maximum{};
+            int global_bad = 0;
+            MPI_Allreduce(&mine, &maximum, 1, MPI_DOUBLE_INT, MPI_MAXLOC, decomp_.comm);
+            MPI_Allreduce(&local_bad, &global_bad, 1, MPI_INT, MPI_MAX, decomp_.comm);
+            if (global_bad || maximum.value > p_.abort_max_abs) {
+                int loc[3] = {-1,-1,-1};
+                if (decomp_.rank == maximum.rank)
+                    std::copy(local_location, local_location+3, loc);
+                MPI_Bcast(loc, 3, MPI_INT, maximum.rank, decomp_.comm);
+                if (decomp_.rank == 0) {
+                    std::cerr << "Numerical runaway at step=" << step << " t=" << t
+                              << " max(|Q|,|P|)=" << maximum.value
+                              << " at (i,j,k)=(" << loc[0] << ',' << loc[1] << ',' << loc[2] << ')';
+                    if (loc[0] >= 0 && loc[0] < p_.nx)
+                        std::cerr << " x=" << grid_.x[loc[0]] << " r=" << grid_.r[loc[0]];
+                    std::cerr << std::endl;
+                }
+                MPI_Abort(decomp_.comm, 11);
+            }
+        }
+
         if (need_output) {
             exchange_state_ghosts(state, decomp_);
             const double diag_dt = t - last_diag_t;

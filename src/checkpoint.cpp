@@ -1,4 +1,5 @@
 #include "checkpoint.hpp"
+#include "boundary.hpp"
 #include <mpi.h>
 #include <algorithm>
 #include <array>
@@ -15,6 +16,7 @@ namespace {
 constexpr MPI_Offset HEADER_BYTES = 4096;
 constexpr std::uint64_t MAGIC = 0x4e4c494e43504b31ULL; // NLINCPK1
 constexpr std::uint64_t VERSION = 2;
+constexpr std::uint64_t BC_TAG = 0x42535442434d4f44ULL; // BSTBCMOD
 struct Header {
     std::uint64_t magic, version;
     std::int64_t nx, nth, nz, step, diag_count;
@@ -73,6 +75,8 @@ int count(const Params& p,const Decomp& d) {
 Header make_header(const Params& p,const CheckpointInfo& info) {
     Header h{};
     h.magic=MAGIC; h.version=VERSION;
+    h.reserved[0]=BC_TAG;
+    h.reserved[1]=static_cast<std::uint64_t>(boundary::scheme_tag(p.radial_bc_name));
     h.nx=p.nx; h.nth=p.nth; h.nz=p.nz;
     h.step=info.step; h.diag_count=info.diag_count;
     h.time=info.time; h.last_diag_time=info.last_diag_time; h.dt=p.dt;
@@ -92,6 +96,9 @@ Header make_header(const Params& p,const CheckpointInfo& info) {
 }
 void validate(const Header& h, const Params& p) {
     require(h.magic==MAGIC && h.version==VERSION, "unsupported format/magic");
+    require(h.reserved[0] == BC_TAG, "checkpoint lacks radial BC identifier; start a fresh run");
+    require(h.reserved[1] == static_cast<std::uint64_t>(boundary::scheme_tag(p.radial_bc_name)),
+            "radial BC differs from checkpoint");
     require(h.nx==p.nx && h.nth==p.nth && h.nz==p.nz,"resolution changed; interpolation is not supported");
     require(same(h.dt,p.dt),"dt changed; exact continuation requires the same timestep");
     require(same(h.rh,p.rh)&&same(h.Lz,p.Lz)&&same(h.x_min,p.x_min)&&same(h.x_max,p.x_max),"geometry/domain mismatch");
