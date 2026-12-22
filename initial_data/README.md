@@ -4,9 +4,9 @@
 
 It requires to have `cmake>=3.24` and `c++-17` compatible complier. 
 
-To build
+To build, follow below in the current `initial_data` directory
 ```sh
-cmake -S initial_data -B build -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ./build/bs_id --help
 ```
