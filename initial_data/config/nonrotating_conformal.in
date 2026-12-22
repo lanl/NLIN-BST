@@ -1,0 +1,7 @@
+id_type nonrotating_conformal
+nr 65
+nz 32
+rmax 40
+r0 3
+sigma 1
+epsilon 0.02

@@ -1,0 +1,6 @@
+id_type rotating_constraint
+nr 17
+ntheta 12
+nz 16
+spin 0.5
+epsilon 0.01

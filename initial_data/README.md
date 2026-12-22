@@ -1,54 +1,27 @@
-# Initial-data solver for the perturbed 5D black string
+# 5D Black String Initial Data Solver
 
-## Build
+## How to build
 
-With MPI:
+It requires to have `cmake>=3.24` and `c++-17` compatible complier. 
 
-```bash
-mpicxx -O3 -std=c++17 -o black_string_id_mpi black_string_id_mpi.cpp
+To build
+```sh
+cmake -S initial_data -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+./build/bs_id --help
 ```
 
-With the included Makefile:
+## Solver types
 
-```bash
-make CXX=mpicxx
-```
+This ID solver contains different options. 
+| id_type | Default mesh | Perturbation | Meaning of tol |
+|---|---|---|---|
+| nonrotating_simple | 161 x 64 | A=0.1 in angular metric | fixed-point residual, 1e-5 |
+| nonrotating_conformal | 161 x 64 | epsilon=0.02 in tracefree curvature | Newton residual, 1e-11 |
+| rotating_exact | 17 x 12 x 16 | spin=0.5, uniform Kerr times circle | no solve |
+| rotating_constraint | 17 x 12 x 16 | spin=0.5 and epsilon=0.001 | Newton residual, 1e-10 |
 
-For a serial build on a machine without MPI:
+## Parameter files
 
-```bash
-make serial
-```
+`config` directory contains four examples.
 
-The source has a serial MPI shim, so `g++` builds are useful for debugging. For production runs, compile with an MPI compiler.
-
-## Example runs
-
-Small serial check:
-
-```bash
-./black_string_id_mpi --Nx 61 --Nz 24 --tol 1e-5 --out id_L1p4Lc.bin --csv
-```
-
-MPI run:
-
-```bash
-mpirun -np 8 ./black_string_id_mpi --Nx 200 --Nz 64 --L 20.02 --tol 1e-5 --out id_L1p4Lc.bin
-```
-
-Background validation:
-
-```bash
-./black_string_id_mpi --A 0 --Nx 81 --Nz 16 --tol 1e-10 --out background.bin
-```
-
-`--A 0` should converge to the unperturbed ingoing Eddington-Finkelstein black string in the solver's discrete equations.
-
-## Reader example
-
-`read_bsid_example.cpp` is a minimal C++ reader that shows how to import the binary file into another code:
-
-```bash
-make reader
-./read_bsid_example id_L1p4Lc.bin
-```

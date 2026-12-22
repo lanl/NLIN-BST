@@ -1,0 +1,8 @@
+id_type nonrotating_simple
+nr 65
+nz 32
+rmax 40
+A 0.01
+max-it 100
+tol 1e-6
+newton-tol 1e-9

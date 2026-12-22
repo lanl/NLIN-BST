@@ -70,7 +70,6 @@ constexpr double pi = 3.141592653589793238462643383279502884;
 struct Mode { int q; double coefficient; double phase; };
 
 struct Params {
-    bool help=false;
     std::string formulation = "choptuik";
     double seed_amplitude = 0.02;
     std::vector<Mode> modes;
@@ -95,9 +94,7 @@ struct Params {
     double tol = 1.0e-5;
     int newton_max = 20;
     double newton_tol = 1.0e-11;
-    bool write_csv = false;
     bool quiet = false;
-    std::string out = "black_string_id.bin";
 };
 
 struct Range { int begin = 0; int end = 0; };
