@@ -2,7 +2,7 @@
 
 ## How to build
 
-It requires to have `cmake>=3.24` and `c++-17` compatible complier. 
+It requires to have `cmake>=3.16` and `c++-17` compatible complier. 
 
 To build, follow below in the current `initial_data` directory
 ```sh
@@ -25,3 +25,15 @@ This ID solver contains different options.
 
 `config` directory contains four examples.
 
+## Format
+
+We also support optional `clang-format`. From the root:
+```sh
+cmake -S . -B build -DBSID_ENABLE_CLANG_FORMAT=ON
+cmake --build build --target format
+cmake --build build --target check-format
+```
+The format target edits the C++ driver and headers in place. The check-format
+target uses --dry-run --Werror and exits nonzero for formatting differences.
+
+We recommend formatting before commit your update
